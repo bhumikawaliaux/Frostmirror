@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Frost Mirror</title>
+<meta name="theme-color" content="#05060a" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;1,400&family=Great+Vibes&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <canvas id="mirror" aria-label="Frosted mirror. Drag to wipe the frost away."></canvas>
+
+  <div id="title" class="title">
+    <span class="flake">❄</span>
+    <div class="title-text">
+      <span class="small">a little</span>
+      <span class="script">frost mirror</span>
+    </div>
+    <span class="flake">❄</span>
+  </div>
+
+  <div id="intro" class="intro">
+    <p class="intro-line">Breathe on the glass, then wipe it clear.</p>
+    <button id="start" class="btn primary" type="button">Step up to the mirror</button>
+    <p class="hint">Uses your camera. Nothing leaves your device.</p>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <nav id="controls" class="controls" hidden>
+    <button id="hand" class="btn" type="button" aria-pressed="false" title="Wipe with your finger in the air">
+      <span aria-hidden="true">✋</span><span class="label">Hand</span>
+    </button>
+    <button id="refrost" class="btn" type="button" title="Fog the whole mirror again">
+      <span aria-hidden="true">❄</span><span class="label">Refrost</span>
+    </button>
+    <button id="snap" class="btn" type="button" title="Save a photo">
+      <span aria-hidden="true">◉</span><span class="label">Snap</span>
+    </button>
+    <label class="slider" title="How fast the frost grows back">
+      <span class="label">Regrow</span>
+      <input id="regrow" type="range" min="0" max="10" step="1" value="4" />
+    </label>
+  </nav>
+
+  <script src="frost.js"></script>
+</body>
+</html>
