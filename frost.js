@@ -1,6 +1,7 @@
 /* Frost Mirror
- * A webcam mirror behind frosted glass. Wipe the frost with your finger,
- * mouse, or (optionally) your hand in the air; it slowly grows back.
+ * A webcam mirror. Blow toward the microphone and frost spreads across the
+ * glass like breath on a cold mirror; then draw on it with your finger,
+ * mouse, or (optionally) your hand in the air.
  *
  * Layers, bottom to top:
  *   1. blurred, hazy camera image   (what you see through frost)
@@ -15,7 +16,8 @@
   const CFG = {
     maxDpr: 1.5,
     maskDivisor: 3,        // mask resolution = CSS px / this
-    holdSeconds: 1.6,      // how long a wipe stays fully clear before regrowing
+    fogRate: 2.4,          // how fast a breath frosts the glass it reaches (per second)
+    fogSpread: 0.55,       // how fast the frosted patch widens while you blow
     fingerBrush: 0.05,     // fraction of min(viewport w, h)
     palmBrush: 0.11,
     maxSparkles: 700,
@@ -32,8 +34,8 @@
   const ctx = canvas.getContext("2d");
   const $ = (id) => document.getElementById(id);
   const intro = $("intro"), title = $("title"), controls = $("controls"), toastEl = $("toast");
-  const fileInput = $("file");
-  const handBtn = $("hand"), refrostBtn = $("refrost"), snapBtn = $("snap"), regrowInput = $("regrow");
+  const handBtn = $("hand"), breatheBtn = $("breathe"), meltBtn = $("melt"), snapBtn = $("snap");
+  const meterFill = $("meter-fill");
 
   const video = document.createElement("video");
   video.muted = true;
@@ -54,11 +56,12 @@
 
   // ---------- state ----------
   let W = 0, H = 0, dpr = 1, cssW = 0, cssH = 0;
-  let mw = 0, mh = 0, mask = null, hold = null, regrowNoise = null, maskImg = null;
-  let maskActive = false;
+  // mask: 1 = clear glass, 0 = fully frosted
+  let mw = 0, mh = 0, mask = null, fogNoise = null, maskImg = null;
+  let maskDirty = true, anyClear = true, frostCover = 0;
   let hasCamera = false, started = false;
-  let media = null; // a picked photo or video, used when there is no camera
-  let regrowLevel = Number(regrowInput.value);
+  // breath
+  const breath = { manual: false, mic: 0, level: 0, radius: 0, analyser: null, time: null, freq: null, floor: 0.01 };
   const sparkles = [];
   const snow = [];
   const pointers = new Map();     // pointerId -> {x, y, down}
@@ -81,9 +84,7 @@
 
   // cover-fit rect for the video inside the canvas
   function coverRect() {
-    const src = hasCamera ? video : media;
-    const vw = (src && (src.videoWidth || src.naturalWidth)) || 16;
-    const vh = (src && (src.videoHeight || src.naturalHeight)) || 9;
+    const vw = video.videoWidth || 16, vh = video.videoHeight || 9;
     const s = Math.max(W / vw, H / vh);
     const dw = vw * s, dh = vh * s;
     return { dx: (W - dw) / 2, dy: (H - dh) / 2, dw, dh };
@@ -107,21 +108,20 @@
     mw = Math.ceil(cssW / CFG.maskDivisor);
     mh = Math.ceil(cssH / CFG.maskDivisor);
     maskC.width = mw; maskC.height = mh;
-    mask = new Float32Array(mw * mh);
-    hold = new Float32Array(mw * mh);
-    regrowNoise = makeRegrowNoise(mw, mh);
+    mask = new Float32Array(mw * mh).fill(1);
+    fogNoise = makeFogNoise(mw, mh);
     maskImg = mctx.createImageData(mw, mh);
     for (let i = 0; i < mw * mh; i++) {
       maskImg.data[i * 4] = 255; maskImg.data[i * 4 + 1] = 255; maskImg.data[i * 4 + 2] = 255;
     }
-    maskActive = false;
+    maskDirty = true;
 
     buildFrost();
     initSnow();
   }
 
-  // smooth value noise so frost creeps back unevenly, like real ice
-  function makeRegrowNoise(w, h) {
+  // smooth value noise so breath fog spreads unevenly, like real frost
+  function makeFogNoise(w, h) {
     const gs = 12;
     const gw = Math.ceil(w / gs) + 2, gh = Math.ceil(h / gs) + 2;
     const grid = new Float32Array(gw * gh).map(() => Math.random());
@@ -268,23 +268,28 @@
         if (d >= 1) continue;
         const v = d < 0.6 ? 1 : 1 - (d - 0.6) / 0.4;
         const i = yy * mw + xx;
-        if (v > mask[i]) mask[i] = v;
-        hold[i] = CFG.holdSeconds;
+        if (v > mask[i]) { mask[i] = v; maskDirty = true; }
       }
     }
-    maskActive = true;
+  }
+
+  // how frosted the glass is at a canvas point (0 clear .. 1 frosted)
+  function frostAt(x, y) {
+    const k = mw / W;
+    const xi = clamp(Math.round(x * k), 0, mw - 1), yi = clamp(Math.round(y * k), 0, mh - 1);
+    return 1 - mask[yi * mw + xi];
   }
 
   function wipeSegment(x0, y0, x1, y1, r, sparkle = true) {
     const dist = Math.hypot(x1 - x0, y1 - y0);
+    const frosted = frostAt(x1, y1) > 0.35 || frostAt(x0, y0) > 0.35;
     const step = Math.max(1, r * 0.3);
     const n = Math.max(1, Math.ceil(dist / step));
     for (let i = 0; i <= n; i++) {
       const t = i / n;
       wipeAt(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, r);
     }
-    if (sparkle) spawnRim(x0, y0, x1, y1, r, dist);
-    if (!interacted) { interacted = true; setTimeout(() => title.classList.add("faded"), 3000); }
+    if (sparkle && frosted) spawnRim(x0, y0, x1, y1, r, dist);
   }
 
   function spawnRim(x0, y0, x1, y1, r, dist) {
@@ -308,37 +313,128 @@
     }
   }
 
-  function updateMask(dt) {
-    if (!maskActive) return;
-    const rate = regrowLevel <= 0 ? 0 : 0.012 * regrowLevel * regrowLevel + 0.015 * regrowLevel; // per second
-    let any = false;
-    const data = maskImg.data;
-    for (let i = 0, n = mask.length; i < n; i++) {
-      let m = mask[i];
-      if (m > 0) {
-        if (hold[i] > 0) hold[i] -= dt;
-        else if (rate > 0) { m -= rate * regrowNoise[i] * dt; if (m < 0) m = 0; mask[i] = m; }
-        if (m > 0) any = true;
+  function fogCentre() { return { x: W * 0.5, y: H * 0.56 }; }
+
+  // breath frosts the glass outward from the middle, where your mouth is
+  function updateFog(dt) {
+    const level = breath.level;
+    const maxR = 1.4;
+    if (level > 0.02) {
+      breath.radius = Math.min(maxR, breath.radius + CFG.fogSpread * (0.35 + level) * dt);
+      if (!interacted) { interacted = true; setTimeout(() => title.classList.add("faded"), 2500); }
+      const c = fogCentre();
+      const half = Math.hypot(W, H) / 2;
+      const k = W / mw;
+      const R = breath.radius, edge = 0.18;
+      const amt = CFG.fogRate * level * dt;
+      for (let y = 0; y < mh; y++) {
+        const dy = (y * k - c.y) / half;
+        for (let x = 0; x < mw; x++) {
+          const i = y * mw + x;
+          if (mask[i] <= 0) continue;
+          const dx = (x * k - c.x) / half;
+          const d = Math.sqrt(dx * dx + dy * dy) * (0.78 + 0.32 * fogNoise[i]);
+          if (d > R) continue;
+          const reach = d < R - edge ? 1 : (R - d) / edge;
+          const m = mask[i] - amt * reach;
+          mask[i] = m < 0 ? 0 : m;
+        }
       }
+      maskDirty = true;
+      spawnFogCrystals(c, R * half, level, dt);
+    } else {
+      // a fresh breath starts again from the middle
+      breath.radius = Math.max(0, breath.radius - dt * 0.8);
+    }
+  }
+
+  function spawnFogCrystals(c, r, level, dt) {
+    for (let n = 60 * level * dt; n > 0; n--) {
+      if (n < 1 && Math.random() > n) break;
+      if (sparkles.length >= CFG.maxSparkles) sparkles.shift();
+      const a = Math.random() * Math.PI * 2, rr = r * rand(0.55, 1);
+      sparkles.push({
+        x: c.x + Math.cos(a) * rr, y: c.y + Math.sin(a) * rr * 0.9,
+        vx: Math.cos(a) * rand(4, 16) * dpr, vy: Math.sin(a) * rand(4, 16) * dpr,
+        life: 0, max: rand(0.5, 1.4), size: rand(1.5, 5) * dpr, rot: Math.random() * Math.PI, flake: Math.random() < 0.4,
+      });
+    }
+  }
+
+  function renderMask() {
+    if (!maskDirty) return;
+    maskDirty = false;
+    const data = maskImg.data;
+    let sum = 0, clearCells = 0;
+    for (let i = 0, n = mask.length; i < n; i++) {
+      const m = mask[i];
+      sum += m;
+      if (m > 0.004) clearCells++;
       data[i * 4 + 3] = (m * 255) | 0;
     }
     mctx.putImageData(maskImg, 0, 0);
-    maskActive = any;
-    if (!any) mctx.clearRect(0, 0, mw, mh);
+    anyClear = clearCells > 0;
+    frostCover = 1 - sum / mask.length;
   }
 
-  function refrost() {
+  function melt() {
     if (!mask) return;
-    mask.fill(0); hold.fill(0);
-    maskActive = true; // one more pass to clear the image
-    // a burst of crystals across the glass
-    for (let i = 0; i < 160; i++) {
-      if (sparkles.length >= CFG.maxSparkles) sparkles.shift();
-      sparkles.push({
-        x: Math.random() * W, y: Math.random() * H, vx: 0, vy: rand(2, 10) * dpr,
-        life: 0, max: rand(0.6, 1.6), size: rand(2, 6) * dpr, rot: Math.random() * Math.PI, flake: Math.random() < 0.5,
-      });
+    mask.fill(1);
+    maskDirty = true;
+    breath.radius = 0;
+  }
+
+  // ---------- microphone breath detection ----------
+  // Blowing on a mic is loud, low and noisy (a flat spectrum), unlike speech
+  // or music, which have clear harmonics.
+  async function startMic(stream) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC || !stream || !stream.getAudioTracks().length) return false;
+    const ac = new AC();
+    if (ac.state === "suspended") { try { await ac.resume(); } catch {} }
+    const src = ac.createMediaStreamSource(stream);
+    const an = ac.createAnalyser();
+    an.fftSize = 1024;
+    an.smoothingTimeConstant = 0.2;
+    src.connect(an);
+    breath.analyser = an;
+    breath.time = new Float32Array(an.fftSize);
+    breath.freq = new Float32Array(an.frequencyBinCount);
+    breath.binHz = ac.sampleRate / an.fftSize;
+    return true;
+  }
+
+  function readMic() {
+    const an = breath.analyser;
+    if (!an) return 0;
+    an.getFloatTimeDomainData(breath.time);
+    let ss = 0;
+    for (const v of breath.time) ss += v * v;
+    const rms = Math.sqrt(ss / breath.time.length);
+
+    an.getFloatFrequencyData(breath.freq);
+    const lo = Math.max(1, Math.round(80 / breath.binHz)), hi = Math.round(4000 / breath.binHz);
+    let logSum = 0, linSum = 0, n = 0;
+    for (let i = lo; i < hi; i++) {
+      const p = Math.pow(10, Math.max(-140, breath.freq[i]) / 10);
+      logSum += Math.log(p); linSum += p; n++;
     }
+    const flatness = n ? Math.exp(logSum / n) / (linSum / n) : 0;
+
+    // adapt to the room's background noise while nobody is blowing
+    // (drops quickly, rises slowly, and is capped so a long blow never becomes "background")
+    const fk = rms < breath.floor ? 0.05 : 0.004;
+    if (breath.mic < 0.05) breath.floor = Math.min(0.03, breath.floor * (1 - fk) + rms * fk);
+    const loud = (rms - Math.max(0.015, breath.floor * 2.5)) / 0.1;
+    const noisy = (flatness - 0.12) / 0.2;
+    return clamp(Math.min(loud, noisy * 1.5), 0, 1);
+  }
+
+  function updateBreath() {
+    const raw = readMic();
+    breath.mic = breath.mic * 0.6 + raw * 0.4;
+    breath.level = Math.max(breath.mic > 0.12 ? breath.mic : 0, breath.manual ? 0.8 : 0);
+    meterFill.style.transform = `scaleX(${breath.level.toFixed(3)})`;
   }
 
   // ---------- pointer input ----------
@@ -504,9 +600,6 @@
       const r = coverRect();
       sctx.translate(W, 0); sctx.scale(-1, 1);
       sctx.drawImage(video, r.dx, r.dy, r.dw, r.dh);
-    } else if (media && (media.tagName === "IMG" ? media.complete : media.readyState >= 2)) {
-      const r = coverRect();
-      sctx.drawImage(media, r.dx, r.dy, r.dw, r.dh);
     } else {
       drawFallback(sctx, t);
     }
@@ -530,10 +623,12 @@
     ctx.fillRect(0, 0, W, H);
     ctx.drawImage(frost, 0, 0);
 
-    // 3. wiped-clear areas
+    // 3. clear glass (everywhere the breath hasn't frosted, plus your drawing)
+    updateBreath();
+    updateFog(dt);
     updateHands();
-    updateMask(dt);
-    if (maskActive) {
+    renderMask();
+    if (anyClear) {
       cctx.globalCompositeOperation = "copy";
       cctx.drawImage(sharp, 0, 0);
       cctx.globalCompositeOperation = "destination-in";
@@ -545,11 +640,13 @@
 
     // 4. falling snow
     ctx.fillStyle = "#fff";
+    const snowA = frostCover;
     for (const f of snow) {
       f.y += f.vy * dt;
       f.ph += dt;
       if (f.y > H + 10) Object.assign(f, newSnow(false));
-      ctx.globalAlpha = f.a;
+      if (snowA < 0.02) continue;
+      ctx.globalAlpha = f.a * snowA;
       ctx.beginPath();
       ctx.arc(f.x + Math.sin(f.ph) * f.sway, f.y, f.r, 0, Math.PI * 2);
       ctx.fill();
@@ -582,24 +679,30 @@
   // ---------- camera ----------
   async function startCamera() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error("no getUserMedia");
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } },
-      audio: false,
-    });
+    const videoC = { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } };
+    // raw audio: noise suppression would filter out exactly the breath we listen for
+    const audioC = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ video: videoC, audio: audioC }); }
+    catch { stream = await navigator.mediaDevices.getUserMedia({ video: videoC, audio: false }); }
     video.srcObject = stream;
     await video.play();
     hasCamera = true;
+    return stream;
   }
 
   async function begin() {
     $("start").disabled = true;
+    let micOk = false;
     try {
-      await startCamera();
+      const stream = await startCamera();
+      micOk = await startMic(stream).catch(() => false);
     } catch (err) {
       console.warn(err);
       hasCamera = false;
-      toast("No camera, so here is a cosy window instead. You can still wipe the frost.", 5000);
     }
+    if (micOk) toast("Blow gently toward your mic to frost the mirror", 5000);
+    else toast(`${hasCamera ? "No microphone" : "No camera"}, so hold Breathe (or Space) to frost the glass`, 5500);
     started = true;
     intro.classList.add("gone");
     controls.hidden = false;
@@ -607,42 +710,14 @@
 
   // ---------- controls ----------
   $("start").addEventListener("click", begin);
-  function stopCamera() {
-    const st = video.srcObject;
-    if (st) st.getTracks().forEach((tr) => tr.stop());
-    video.srcObject = null;
-    hasCamera = false;
-    if (hands.on) { hands.on = false; hands.state = []; handBtn.setAttribute("aria-pressed", "false"); }
-  }
-  document.querySelectorAll('label[for="file"]').forEach((l) => {
-    l.tabIndex = 0;
-    l.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInput.click(); } });
-  });
-  fileInput.addEventListener("change", () => {
-    const f = fileInput.files && fileInput.files[0];
-    fileInput.value = "";
-    if (!f) return;
-    const url = URL.createObjectURL(f);
-    let el;
-    if (f.type.startsWith("video/")) {
-      el = document.createElement("video");
-      el.muted = true; el.loop = true; el.playsInline = true; el.setAttribute("playsinline", "");
-      el.src = url;
-      el.play().catch(() => {});
-    } else if (f.type.startsWith("image/")) {
-      el = new Image();
-      el.src = url;
-    } else { toast("Pick a photo or a video"); return; }
-    if (media && media.src) URL.revokeObjectURL(media.src);
-    stopCamera();
-    media = el;
-    refrost();
-    if (!started) { started = true; intro.classList.add("gone"); controls.hidden = false; }
-    toast("Now wipe the frost off it");
-  });
   handBtn.addEventListener("click", toggleHands);
-  refrostBtn.addEventListener("click", () => { refrost(); toast("Fogged up again"); });
-  regrowInput.addEventListener("input", () => { regrowLevel = Number(regrowInput.value); });
+  const breatheOn = (e) => { e.preventDefault(); breath.manual = true; breatheBtn.setAttribute("aria-pressed", "true"); };
+  const breatheOff = () => { breath.manual = false; breatheBtn.setAttribute("aria-pressed", "false"); };
+  breatheBtn.addEventListener("pointerdown", breatheOn);
+  for (const ev of ["pointerup", "pointerleave", "pointercancel"]) breatheBtn.addEventListener(ev, breatheOff);
+  breatheBtn.addEventListener("keydown", (e) => { if (e.key === "Enter") breatheOn(e); });
+  breatheBtn.addEventListener("keyup", (e) => { if (e.key === "Enter") breatheOff(); });
+  meltBtn.addEventListener("click", () => { melt(); toast("Melted. Blow again to frost it"); });
   snapBtn.addEventListener("click", () => {
     canvas.toBlob((blob) => {
       if (!blob) return;
@@ -655,10 +730,13 @@
     }, "image/png");
   });
   window.addEventListener("keydown", (e) => {
-    if (!started || e.target.closest("input")) return;
-    if (e.key === "r" || e.key === "R") { refrost(); toast("Fogged up again"); }
+    if (!started) return;
+    if (e.key === " ") { e.preventDefault(); breath.manual = true; }
+    if (e.key === "m" || e.key === "M") { melt(); toast("Melted. Blow again to frost it"); }
     if (e.key === "h" || e.key === "H") toggleHands();
   });
+  window.addEventListener("keyup", (e) => { if (e.key === " ") breath.manual = false; });
+  window.addEventListener("blur", () => { breath.manual = false; });
 
   let resizeTimer = 0;
   window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(resize, 150); });
@@ -667,5 +745,5 @@
   requestAnimationFrame((t) => { lastT = t; frame(t); });
 
   // test hook
-  window.__frost = { wipeSegment, refrost, get maskActive() { return maskActive; } };
+  window.__frost = { wipeSegment, melt, breath, get frostCover() { return frostCover; } };
 })();

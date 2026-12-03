@@ -23,13 +23,10 @@
   </div>
 
   <div id="intro" class="intro">
-    <p class="intro-line">Breathe on the glass, then wipe it clear.</p>
+    <p class="intro-line">Blow on the mirror to frost it, then draw on the frost.</p>
     <button id="start" class="btn primary" type="button">Step up to the mirror</button>
-    <label for="file" class="btn">or frost over a photo</label>
-    <p class="hint">Uses your camera. Nothing leaves your device.</p>
+    <p class="hint">Uses your camera and microphone. Nothing leaves your device.</p>
   </div>
-
-  <input id="file" type="file" accept="image/*,video/*" hidden />
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
@@ -37,19 +34,16 @@
     <button id="hand" class="btn" type="button" aria-pressed="false" title="Wipe with your finger in the air">
       <span aria-hidden="true">✋</span><span class="label">Hand</span>
     </button>
-    <button id="refrost" class="btn" type="button" title="Fog the whole mirror again">
-      <span aria-hidden="true">❄</span><span class="label">Refrost</span>
+    <button id="breathe" class="btn breathe" type="button" aria-pressed="false" title="Hold to breathe on the glass (or hold Space)">
+      <span aria-hidden="true">❄</span><span class="label">Breathe</span>
+      <span class="meter" aria-hidden="true"><span id="meter-fill"></span></span>
     </button>
-    <label for="file" class="btn" title="Frost over a photo or video">
-      <span aria-hidden="true">▣</span><span class="label">Photo</span>
-    </label>
+    <button id="melt" class="btn" type="button" title="Clear all the frost (M)">
+      <span aria-hidden="true">☀</span><span class="label">Melt</span>
+    </button>
     <button id="snap" class="btn" type="button" title="Save a photo">
       <span aria-hidden="true">◉</span><span class="label">Snap</span>
     </button>
-    <label class="slider" title="How fast the frost grows back">
-      <span class="label">Regrow</span>
-      <input id="regrow" type="range" min="0" max="10" step="1" value="4" />
-    </label>
   </nav>
 
   <script src="frost.js"></script>
