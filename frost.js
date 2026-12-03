@@ -77,7 +77,8 @@
   const snow = [];
   const pointers = new Map();     // pointerId -> {x, y, down}
   let hover = null;               // mouse hover position for glow
-  const hands = { on: false, state: [] };
+  // hands.state: one track per hand, kept across frames so strokes stay continuous
+  const hands = { on: false, state: [], drawingUntil: 0 };
   let lastT = performance.now();
   let interacted = false;
 
@@ -456,7 +457,8 @@
     const faceNow = now - face.seen < 900;
     const mouth = faceNow && face.shape > CFG.mouthThreshold;
     face.blowTime = mouth ? face.blowTime + dt : Math.max(0, face.blowTime - dt * 2);
-    const camLevel = face.blowTime > CFG.mouthHold
+    const handDrawing = now < hands.drawingUntil;
+    const camLevel = face.blowTime > CFG.mouthHold && !handDrawing
       ? clamp(0.5 + (face.shape - CFG.mouthThreshold) + 0.25 * face.near, 0, 1)
       : 0;
     // sound: breath-like noise. Needs a face seen recently, unless face tracking isn't available.
@@ -563,7 +565,8 @@
     toast(hands.on ? "Hand wiping on. Open palm wipes wide, one finger draws." : "Hand wiping off");
   }
 
-  // run the trackers once per new camera frame (alternating when both are busy)
+  // run the trackers once per new camera frame. While a hand is in view it gets
+  // most frames (face every third), otherwise the two alternate.
   function updateVision() {
     if (!hasCamera || video.readyState < 2 || video.currentTime === vision.lastVideoTime) return;
     vision.lastVideoTime = video.currentTime;
@@ -571,7 +574,9 @@
     const wantFace = !!vision.face;
     vision.tick++;
     const now = performance.now();
-    if (wantFace && (!wantHands || vision.tick % 2 === 0)) updateFace(now);
+    const handActive = wantHands && hands.state.some((t) => now - t.seen < 500);
+    const faceTurn = wantFace && (!wantHands || (handActive ? vision.tick % 3 === 0 : vision.tick % 2 === 0));
+    if (faceTurn) updateFace(now);
     else if (wantHands) updateHands(now);
   }
 
@@ -601,30 +606,102 @@
     return { x: W - (rect.dx + lm.x * rect.dw), y: rect.dy + lm.y * rect.dh };
   }
 
+  // One-euro filter: smooths jitter when the finger is still, stays responsive when it moves fast
+  function oneEuro(minCutoff = 1.4, beta = 3, dCutoff = 1) {
+    let x = null, dx = 0, lastT = 0;
+    const alpha = (cutoff, dt) => 1 / (1 + 1 / (2 * Math.PI * cutoff * dt));
+    return {
+      reset() { x = null; },
+      filter(v, t) {
+        if (x === null) { x = v; lastT = t; return v; }
+        const dt = Math.max(1e-3, (t - lastT) / 1000);
+        lastT = t;
+        const ad = alpha(dCutoff, dt);
+        dx = ad * ((v - x) / dt) + (1 - ad) * dx;
+        const a = alpha(minCutoff + beta * Math.abs(dx), dt);
+        x = a * v + (1 - a) * x;
+        return x;
+      },
+    };
+  }
+
+  const HAND = {
+    grace: 350,       // ms a lost hand keeps its stroke alive (motion blur, a missed frame)
+    exitFrames: 4,    // frames a new pose must persist before the current one ends
+  };
+
+  // how straight each finger is: tip-to-wrist over knuckle-to-wrist (≈1 curled, >1.2 straight)
+  function fingerRatios(lms) {
+    const d = (a, b) => Math.hypot(lms[a].x - lms[b].x, lms[a].y - lms[b].y, (lms[a].z - lms[b].z) || 0);
+    return { index: d(8, 0) / d(6, 0), middle: d(12, 0) / d(10, 0), ring: d(16, 0) / d(14, 0), pinky: d(20, 0) / d(18, 0) };
+  }
+
+  // pose with hysteresis: easy to keep the current pose, harder to switch
+  function classify(r, current) {
+    const open = (v, keep) => v > (keep ? 1.0 : 1.15);
+    // palm: all four fingers straight to start, any three to keep going
+    const palmKeep = current === "palm";
+    const nOpen = [r.index, r.middle, r.ring, r.pinky].filter((v) => open(v, palmKeep)).length;
+    if (nOpen >= (palmKeep ? 3 : 4)) return "palm";
+    // finger: index straight with ring and pinky folded to start; index straight is enough to keep going
+    const fingerKeep = current === "finger";
+    if (open(r.index, fingerKeep) && (fingerKeep || (r.ring < 1.1 && r.pinky < 1.1))) return "finger";
+    return "hover";
+  }
+
   function updateHands(now) {
     let res;
     try { res = vision.hand.detectForVideo(video, now); } catch { return; }
     const rect = coverRect();
-    const next = [];
-    (res.landmarks || []).forEach((lms, h) => {
-      const d = (a, b) => Math.hypot(lms[a].x - lms[b].x, lms[a].y - lms[b].y);
-      const ext = (tip, pip) => d(tip, 0) > d(pip, 0) * 1.12;
-      const idx = ext(8, 6), midF = ext(12, 10), ring = ext(16, 14), pinky = ext(20, 18);
-      const nExt = idx + midF + ring + pinky;
-      let mode = "hover", lmPt = lms[8], r = brushR(CFG.fingerBrush);
-      if (nExt >= 3) { mode = "palm"; lmPt = lms[9]; r = brushR(CFG.palmBrush); }
-      else if (idx && !ring && !pinky) { mode = "finger"; }
-      const raw = lmToCanvas(lmPt, rect);
-      const prev = hands.state[h];
-      const p = prev ? { x: prev.x + (raw.x - prev.x) * 0.55, y: prev.y + (raw.y - prev.y) * 0.55 } : raw;
-      // no wiping mid-breath: a hand near the mouth shouldn't erase the frost forming
-      if (mode !== "hover" && breath.level === 0) {
-        if (prev && prev.mode === mode) wipeSegment(prev.x, prev.y, p.x, p.y, r);
-        else wipeSegment(p.x, p.y, p.x, p.y, r);
+    const m = Math.min(W, H);
+    const tracks = hands.state;
+    const used = new Set();
+
+    for (const lms of res.landmarks || []) {
+      const wrist = lmToCanvas(lms[0], rect);
+      // match this hand to the nearest existing track (hands can swap order between frames)
+      let best = null, bestD = m * 0.35;
+      for (const t of tracks) {
+        if (used.has(t)) continue;
+        const dd = Math.hypot(t.wx - wrist.x, t.wy - wrist.y);
+        if (dd < bestD) { best = t; bestD = dd; }
       }
-      next[h] = { x: p.x, y: p.y, mode: breath.level === 0 ? mode : "hover", r };
-    });
-    hands.state = next;
+      const t = best || { mode: "hover", pending: null, pendingN: 0, fx: oneEuro(), fy: oneEuro(), x: 0, y: 0, seen: 0, drawing: false };
+      if (!best) tracks.push(t);
+      used.add(t);
+
+      // pose, switching only after the new pose holds for a few frames
+      const want = classify(fingerRatios(lms), t.mode);
+      if (want === t.mode) { t.pending = null; t.pendingN = 0; }
+      else if (want === t.pending) { t.pendingN++; }
+      else { t.pending = want; t.pendingN = 1; }
+      // starting to draw is instant; stopping or switching needs a steady pose
+      const switchNow = t.mode === "hover" ? t.pendingN >= 1 : t.pendingN >= HAND.exitFrames;
+      let modeChanged = false;
+      if (t.pending && switchNow) { t.mode = t.pending; t.pending = null; t.pendingN = 0; modeChanged = true; }
+
+      const lm = t.mode === "palm" ? lms[9] : lms[8];
+      const raw = lmToCanvas(lm, rect);
+      if (modeChanged) { t.fx.reset(); t.fy.reset(); }
+      const x = t.fx.filter(raw.x / m, now) * m, y = t.fy.filter(raw.y / m, now) * m;
+      const r = brushR(t.mode === "palm" ? CFG.palmBrush : CFG.fingerBrush);
+
+      // a hand right at your mouth while you're blowing shouldn't erase the frost forming
+      const c = fogCentre();
+      const atMouth = breath.level > 0 && Math.hypot(x - c.x, y - c.y) < m * 0.2;
+      const canDraw = t.mode !== "hover" && !atMouth;
+      if (canDraw) {
+        const continuing = t.drawing && !modeChanged && now - t.seen < HAND.grace;
+        if (continuing) wipeSegment(t.x, t.y, x, y, r);
+        else wipeSegment(x, y, x, y, r);
+        hands.drawingUntil = now + 600;
+      }
+      t.drawing = canDraw;
+      t.x = x; t.y = y; t.r = r; t.wx = wrist.x; t.wy = wrist.y; t.seen = now;
+    }
+
+    // forget hands that have been gone a while
+    hands.state = tracks.filter((t) => now - t.seen < HAND.grace * 3);
   }
 
   // ---------- fallback scene when there is no camera ----------
@@ -755,7 +832,7 @@
     for (const p of pointers.values()) drawGlow(ctx, p.x, p.y, glowR, 0.9);
     if (hover && !pointers.size) drawGlow(ctx, hover.x, hover.y, glowR * 0.8, 0.45);
     for (const h of hands.state) {
-      if (!h) continue;
+      if (!h || performance.now() - h.seen > HAND.grace) continue;
       drawGlow(ctx, h.x, h.y, h.mode === "hover" ? glowR * 0.7 : h.r * 1.5, h.mode === "hover" ? 0.4 : 0.9);
     }
     ctx.globalCompositeOperation = "source-over";
@@ -834,5 +911,5 @@
   requestAnimationFrame((t) => { lastT = t; frame(t); });
 
   // test hook
-  window.__frost = { wipeSegment, melt, breath, face, vision, get frostCover() { return frostCover; } };
+  window.__frost = { wipeSegment, melt, breath, face, vision, hands, setHands, frostAt, get frostCover() { return frostCover; } };
 })();
