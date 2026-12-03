@@ -1,7 +1,8 @@
 /* Frost Mirror
- * A webcam mirror. Blow toward the microphone and frost spreads across the
- * glass like breath on a cold mirror; then draw on it with your finger,
- * mouse, or (optionally) your hand in the air.
+ * A webcam mirror you breathe on. Lean in and blow: MediaPipe face tracking
+ * finds your mouth and checks it is shaped for blowing, the microphone hears
+ * the breath, and frost blooms out from your mouth across the glass. Then
+ * wipe it with your hand (MediaPipe hand tracking) or draw with the mouse.
  *
  * Layers, bottom to top:
  *   1. blurred, hazy camera image   (what you see through frost)
@@ -16,14 +17,16 @@
   const CFG = {
     maxDpr: 1.5,
     maskDivisor: 3,        // mask resolution = CSS px / this
-    fogRate: 2.4,          // how fast a breath frosts the glass it reaches (per second)
-    fogSpread: 0.55,       // how fast the frosted patch widens while you blow
+    fogRate: 3.2,          // how fast a breath frosts the glass it reaches (per second)
+    fogSpread: 1.5,        // how fast the frosted patch widens while you blow
     fingerBrush: 0.05,     // fraction of min(viewport w, h)
     palmBrush: 0.11,
     maxSparkles: 700,
     snowCount: 70,
     handsModel:
       "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+    faceModel:
+      "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
     visionPkg: "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14",
   };
 
@@ -34,8 +37,7 @@
   const ctx = canvas.getContext("2d");
   const $ = (id) => document.getElementById(id);
   const intro = $("intro"), title = $("title"), controls = $("controls"), toastEl = $("toast");
-  const handBtn = $("hand"), breatheBtn = $("breathe"), meltBtn = $("melt"), snapBtn = $("snap");
-  const meterFill = $("meter-fill");
+  const handBtn = $("hand"), meltBtn = $("melt"), snapBtn = $("snap");
 
   const video = document.createElement("video");
   video.muted = true;
@@ -61,12 +63,19 @@
   let maskDirty = true, anyClear = true, frostCover = 0;
   let hasCamera = false, started = false;
   // breath
-  const breath = { manual: false, mic: 0, level: 0, radius: 0, analyser: null, time: null, freq: null, floor: 0.01 };
+  const breath = {
+    mic: 0, level: 0, radius: 0, origin: null, auto: 0,
+    analyser: null, time: null, freq: null, floor: 0.01, micOk: false,
+  };
+  // MediaPipe models and what they last saw
+  const vision = { loading: false, face: null, hand: null, lastVideoTime: -1, tick: 0 };
+  // mouth: canvas position; shape: how "blowing" the mouth looks (0..1); near: how close the face is (0..1)
+  const face = { seen: -1e9, x: 0, y: 0, shape: 0, near: 0, visible: false, blowTime: 0 };
   const sparkles = [];
   const snow = [];
   const pointers = new Map();     // pointerId -> {x, y, down}
   let hover = null;               // mouse hover position for glow
-  const hands = { on: false, loading: false, landmarker: null, lastVideoTime: -1, state: [] };
+  const hands = { on: false, state: [] };
   let lastT = performance.now();
   let interacted = false;
 
@@ -313,12 +322,12 @@
     }
   }
 
-  function fogCentre() { return { x: W * 0.5, y: H * 0.56 }; }
+  function fogCentre() { return breath.origin || { x: W * 0.5, y: H * 0.56 }; }
 
-  // breath frosts the glass outward from the middle, where your mouth is
+  // breath frosts the glass outward from your mouth
   function updateFog(dt) {
     const level = breath.level;
-    const maxR = 1.4;
+    const maxR = 2.3; // in half-diagonals, so a breath from any corner still reaches the far one
     if (level > 0.02) {
       breath.radius = Math.min(maxR, breath.radius + CFG.fogSpread * (0.35 + level) * dt);
       if (!interacted) { interacted = true; setTimeout(() => title.classList.add("faded"), 2500); }
@@ -430,11 +439,39 @@
     return clamp(Math.min(loud, noisy * 1.5), 0, 1);
   }
 
-  function updateBreath() {
-    const raw = readMic();
-    breath.mic = breath.mic * 0.6 + raw * 0.4;
-    breath.level = Math.max(breath.mic > 0.12 ? breath.mic : 0, breath.manual ? 0.8 : 0);
-    meterFill.style.transform = `scaleX(${breath.level.toFixed(3)})`;
+  function updateBreath(dt) {
+    breath.mic = breath.mic * 0.6 + readMic() * 0.4;
+    const now = performance.now();
+    const faceRecent = now - face.seen < 1200;
+    let level = 0;
+
+    if (breath.auto > 0) {
+      // no camera: frost the demo glass by itself once
+      breath.auto -= dt;
+      level = 0.8;
+    } else if (breath.micOk && vision.face) {
+      // sound + camera: breath-like noise while the mouth is open or puckered near the glass.
+      // When you lean in so close the tracker loses your face, the last mouth position still counts.
+      const mouthReady = face.visible ? face.shape > 0.18 && face.near > 0.1 : faceRecent && face.near > 0.45;
+      if (breath.mic > 0.12 && mouthReady) level = breath.mic * (0.55 + 0.45 * face.near);
+    } else if (breath.micOk) {
+      // face tracker unavailable: sound alone
+      if (breath.mic > 0.12) level = breath.mic;
+    } else if (vision.face) {
+      // no microphone: camera alone, a held blowing pucker up close
+      face.blowTime = face.visible && face.near > 0.35 && face.shape > 0.45 ? face.blowTime + dt : 0;
+      if (face.blowTime > 0.35) level = 0.5 + 0.4 * face.near;
+    }
+    breath.level = level;
+
+    // frost grows from your mouth
+    if (faceRecent) {
+      const o = breath.origin || { x: face.x, y: face.y };
+      o.x += (face.x - o.x) * 0.3; o.y += (face.y - o.y) * 0.3;
+      breath.origin = o;
+    } else if (level === 0) {
+      breath.origin = null;
+    }
   }
 
   // ---------- pointer input ----------
@@ -471,40 +508,82 @@
   canvas.addEventListener("pointercancel", endPointer);
   canvas.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") hover = null; });
 
-  // ---------- hand tracking (optional) ----------
-  async function toggleHands() {
-    if (hands.loading) return;
-    if (hands.on) {
-      hands.on = false; hands.state = [];
-      handBtn.setAttribute("aria-pressed", "false");
-      toast("Hand wiping off");
+  // ---------- MediaPipe: face (mouth) + hands ----------
+  async function loadVision() {
+    if (vision.loading || vision.face || vision.hand) return;
+    vision.loading = true;
+    try {
+      const lib = await import(`${CFG.visionPkg}/vision_bundle.mjs`);
+      const files = await lib.FilesetResolver.forVisionTasks(`${CFG.visionPkg}/wasm`);
+      const make = async (Task, opts) => {
+        try { return await Task.createFromOptions(files, { ...opts, baseOptions: { ...opts.baseOptions, delegate: "GPU" } }); }
+        catch { return await Task.createFromOptions(files, { ...opts, baseOptions: { ...opts.baseOptions, delegate: "CPU" } }); }
+      };
+      const [f, h] = await Promise.allSettled([
+        make(lib.FaceLandmarker, {
+          baseOptions: { modelAssetPath: CFG.faceModel },
+          runningMode: "VIDEO", numFaces: 1, outputFaceBlendshapes: true,
+        }),
+        make(lib.HandLandmarker, {
+          baseOptions: { modelAssetPath: CFG.handsModel },
+          runningMode: "VIDEO", numHands: 2,
+        }),
+      ]);
+      if (f.status === "fulfilled") vision.face = f.value; else console.error(f.reason);
+      if (h.status === "fulfilled") { vision.hand = h.value; setHands(true); } else console.error(h.reason);
+    } catch (err) {
+      console.error(err);
+    }
+    vision.loading = false;
+    return { face: !!vision.face, hand: !!vision.hand };
+  }
+
+  function setHands(on) {
+    hands.on = on;
+    if (!on) hands.state = [];
+    handBtn.setAttribute("aria-pressed", String(on));
+  }
+
+  function toggleHands() {
+    if (!vision.hand) {
+      toast(vision.loading ? "Hand tracking is still loading…" : "Hand tracking isn't available here. Draw with your mouse or finger.");
       return;
     }
-    if (!hasCamera) { toast("Hand wiping needs the camera"); return; }
-    if (!hands.landmarker) {
-      hands.loading = true;
-      toast("Waking up the hand tracker…", 20000);
-      try {
-        const vision = await import(`${CFG.visionPkg}/vision_bundle.mjs`);
-        const files = await vision.FilesetResolver.forVisionTasks(`${CFG.visionPkg}/wasm`);
-        const opts = (delegate) => ({
-          baseOptions: { modelAssetPath: CFG.handsModel, delegate },
-          runningMode: "VIDEO",
-          numHands: 2,
-        });
-        try { hands.landmarker = await vision.HandLandmarker.createFromOptions(files, opts("GPU")); }
-        catch { hands.landmarker = await vision.HandLandmarker.createFromOptions(files, opts("CPU")); }
-      } catch (err) {
-        console.error(err);
-        hands.loading = false;
-        toast("Couldn't load hand tracking. Wipe with your finger or mouse instead.");
-        return;
-      }
-      hands.loading = false;
-    }
-    hands.on = true;
-    handBtn.setAttribute("aria-pressed", "true");
-    toast("Point one finger to wipe. Open palm wipes wide.", 3800);
+    setHands(!hands.on);
+    toast(hands.on ? "Hand wiping on. Open palm wipes wide, one finger draws." : "Hand wiping off");
+  }
+
+  // run the trackers once per new camera frame (alternating when both are busy)
+  function updateVision() {
+    if (!hasCamera || video.readyState < 2 || video.currentTime === vision.lastVideoTime) return;
+    vision.lastVideoTime = video.currentTime;
+    const wantHands = hands.on && vision.hand;
+    const wantFace = !!vision.face;
+    vision.tick++;
+    const now = performance.now();
+    if (wantFace && (!wantHands || vision.tick % 2 === 0)) updateFace(now);
+    else if (wantHands) updateHands(now);
+  }
+
+  function updateFace(now) {
+    let res;
+    try { res = vision.face.detectForVideo(video, now); } catch { return; }
+    const lms = res.faceLandmarks && res.faceLandmarks[0];
+    if (!lms) { face.visible = false; return; }
+    const rect = coverRect();
+    // inner lips (13 upper, 14 lower)
+    const m = lmToCanvas({ x: (lms[13].x + lms[14].x) / 2, y: (lms[13].y + lms[14].y) / 2 }, rect);
+    face.x = m.x; face.y = m.y;
+    // cheek to cheek width as a share of the frame: bigger = closer to the glass
+    const faceW = Math.hypot(lms[234].x - lms[454].x, lms[234].y - lms[454].y);
+    face.near = face.near * 0.6 + clamp((faceW - 0.22) / 0.2, 0, 1) * 0.4;
+    const bs = {};
+    for (const c of (res.faceBlendshapes && res.faceBlendshapes[0] && res.faceBlendshapes[0].categories) || []) bs[c.categoryName] = c.score;
+    // "haa" (jaw open), "ooh" (funnel) or a pucker all count as a blowing mouth
+    const shape = Math.max((bs.jawOpen || 0) * 1.3, (bs.mouthFunnel || 0) * 1.6, (bs.mouthPucker || 0) * 1.1);
+    face.shape = face.shape * 0.5 + clamp(shape, 0, 1) * 0.5;
+    face.visible = true;
+    face.seen = now;
   }
 
   function lmToCanvas(lm, rect) {
@@ -512,12 +591,9 @@
     return { x: W - (rect.dx + lm.x * rect.dw), y: rect.dy + lm.y * rect.dh };
   }
 
-  function updateHands() {
-    if (!hands.on || !hands.landmarker || video.readyState < 2) return;
-    if (video.currentTime === hands.lastVideoTime) return;
-    hands.lastVideoTime = video.currentTime;
+  function updateHands(now) {
     let res;
-    try { res = hands.landmarker.detectForVideo(video, performance.now()); } catch { return; }
+    try { res = vision.hand.detectForVideo(video, now); } catch { return; }
     const rect = coverRect();
     const next = [];
     (res.landmarks || []).forEach((lms, h) => {
@@ -531,11 +607,12 @@
       const raw = lmToCanvas(lmPt, rect);
       const prev = hands.state[h];
       const p = prev ? { x: prev.x + (raw.x - prev.x) * 0.55, y: prev.y + (raw.y - prev.y) * 0.55 } : raw;
-      if (mode !== "hover") {
+      // no wiping mid-breath: a hand near the mouth shouldn't erase the frost forming
+      if (mode !== "hover" && breath.level === 0) {
         if (prev && prev.mode === mode) wipeSegment(prev.x, prev.y, p.x, p.y, r);
         else wipeSegment(p.x, p.y, p.x, p.y, r);
       }
-      next[h] = { x: p.x, y: p.y, mode, r };
+      next[h] = { x: p.x, y: p.y, mode: breath.level === 0 ? mode : "hover", r };
     });
     hands.state = next;
   }
@@ -624,9 +701,9 @@
     ctx.drawImage(frost, 0, 0);
 
     // 3. clear glass (everywhere the breath hasn't frosted, plus your drawing)
-    updateBreath();
+    updateVision();
+    updateBreath(dt);
     updateFog(dt);
-    updateHands();
     renderMask();
     if (anyClear) {
       cctx.globalCompositeOperation = "copy";
@@ -662,8 +739,16 @@
       drawSparkle(ctx, p);
     }
 
-    // fingertip / cursor glow
+    // the bright puff of breath at your mouth
     ctx.globalCompositeOperation = "lighter";
+    if (breath.level > 0) {
+      const c = fogCentre(), m = Math.min(W, H);
+      const pulse = 1 + 0.08 * Math.sin(t * 0.02);
+      drawGlow(ctx, c.x, c.y, m * (0.14 + 0.2 * breath.level) * pulse, 0.55 + 0.45 * breath.level);
+      drawGlow(ctx, c.x, c.y, m * 0.07 * pulse, 0.9);
+    }
+
+    // fingertip / cursor glow
     const glowR = brushR(CFG.fingerBrush) * 1.5;
     for (const p of pointers.values()) drawGlow(ctx, p.x, p.y, glowR, 0.9);
     if (hover && !pointers.size) drawGlow(ctx, hover.x, hover.y, glowR * 0.8, 0.45);
@@ -693,30 +778,35 @@
 
   async function begin() {
     $("start").disabled = true;
-    let micOk = false;
     try {
       const stream = await startCamera();
-      micOk = await startMic(stream).catch(() => false);
+      breath.micOk = await startMic(stream).catch(() => false);
     } catch (err) {
       console.warn(err);
       hasCamera = false;
     }
-    if (micOk) toast("Blow gently toward your mic to frost the mirror", 5000);
-    else toast(`${hasCamera ? "No microphone" : "No camera"}, so hold Breathe (or Space) to frost the glass`, 5500);
     started = true;
     intro.classList.add("gone");
     controls.hidden = false;
+    if (!hasCamera) {
+      breath.auto = 1.8;
+      toast("No camera, so here's a frosted demo window. Draw on it.", 5000);
+      return;
+    }
+    toast("Getting the mirror ready…", 30000);
+    const got = await loadVision();
+    if (got.face) {
+      toast(breath.micOk ? "Lean in close and blow on the mirror" : "No microphone, so lean in close and hold an \"ooh\" to frost the mirror", 6000);
+    } else if (breath.micOk) {
+      toast("Face tracking couldn't load. Blow toward your mic to frost the mirror.", 6000);
+    } else {
+      toast("No microphone or face tracking, so the mirror can't feel your breath here.", 6000);
+    }
   }
 
   // ---------- controls ----------
   $("start").addEventListener("click", begin);
   handBtn.addEventListener("click", toggleHands);
-  const breatheOn = (e) => { e.preventDefault(); breath.manual = true; breatheBtn.setAttribute("aria-pressed", "true"); };
-  const breatheOff = () => { breath.manual = false; breatheBtn.setAttribute("aria-pressed", "false"); };
-  breatheBtn.addEventListener("pointerdown", breatheOn);
-  for (const ev of ["pointerup", "pointerleave", "pointercancel"]) breatheBtn.addEventListener(ev, breatheOff);
-  breatheBtn.addEventListener("keydown", (e) => { if (e.key === "Enter") breatheOn(e); });
-  breatheBtn.addEventListener("keyup", (e) => { if (e.key === "Enter") breatheOff(); });
   meltBtn.addEventListener("click", () => { melt(); toast("Melted. Blow again to frost it"); });
   snapBtn.addEventListener("click", () => {
     canvas.toBlob((blob) => {
@@ -731,12 +821,9 @@
   });
   window.addEventListener("keydown", (e) => {
     if (!started) return;
-    if (e.key === " ") { e.preventDefault(); breath.manual = true; }
     if (e.key === "m" || e.key === "M") { melt(); toast("Melted. Blow again to frost it"); }
     if (e.key === "h" || e.key === "H") toggleHands();
   });
-  window.addEventListener("keyup", (e) => { if (e.key === " ") breath.manual = false; });
-  window.addEventListener("blur", () => { breath.manual = false; });
 
   let resizeTimer = 0;
   window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(resize, 150); });
@@ -745,5 +832,5 @@
   requestAnimationFrame((t) => { lastT = t; frame(t); });
 
   // test hook
-  window.__frost = { wipeSegment, melt, breath, get frostCover() { return frostCover; } };
+  window.__frost = { wipeSegment, melt, breath, face, vision, get frostCover() { return frostCover; } };
 })();

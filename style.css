@@ -120,10 +120,6 @@ html, body {
 }
 .controls[hidden] { display: none; }
 
-.breathe { touch-action: none; -webkit-touch-callout: none; }
-.meter { width: 46px; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.2); overflow: hidden; }
-.meter span { display: block; height: 100%; background: var(--ice-strong); box-shadow: 0 0 8px var(--accent); transform: scaleX(0); transform-origin: left; }
-
 
 .toast {
   position: fixed;
@@ -147,7 +143,6 @@ html, body {
 @media (max-width: 520px) {
   .btn .label { display: none; }
   .btn { padding: 10px 14px; font-size: 19px; }
-  .meter { width: 28px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
