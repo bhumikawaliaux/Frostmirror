@@ -73,8 +73,6 @@
   const vision = { loading: false, face: null, hand: null, lastVideoTime: -1, tick: 0 };
   // mouth: canvas position; shape: how "blowing" the mouth looks (0..1); near: how close the face is (0..1)
   const face = { seen: -1e9, x: 0, y: 0, shape: 0, near: 0, visible: false, blowTime: 0 };
-  const senseEl = $("sense"), senseFace = $("sense-face"), senseMouth = $("sense-mouth"), senseBreath = $("sense-breath");
-  const debug = location.hash === "#debug";
   const sparkles = [];
   const snow = [];
   const pointers = new Map();     // pointerId -> {x, y, down}
@@ -484,18 +482,6 @@
     } else if (level === 0) {
       breath.origin = null;
     }
-
-    // little lights showing what the mirror can sense
-    if (senseEl && !senseEl.hidden) {
-      senseFace.classList.toggle("on", faceNow);
-      senseMouth.classList.toggle("on", mouth);
-      senseBreath.classList.toggle("on", breathSound);
-      if (debug) {
-        senseFace.textContent = `Face ${face.near.toFixed(2)}`;
-        senseMouth.textContent = `Mouth ${face.shape.toFixed(2)}`;
-        senseBreath.textContent = `Breath ${breath.mic.toFixed(2)}`;
-      }
-    }
   }
 
   // ---------- pointer input ----------
@@ -763,16 +749,8 @@
       drawSparkle(ctx, p);
     }
 
-    // the bright puff of breath at your mouth
-    ctx.globalCompositeOperation = "lighter";
-    if (breath.level > 0) {
-      const c = fogCentre(), m = Math.min(W, H);
-      const pulse = 1 + 0.08 * Math.sin(t * 0.02);
-      drawGlow(ctx, c.x, c.y, m * (0.14 + 0.2 * breath.level) * pulse, 0.55 + 0.45 * breath.level);
-      drawGlow(ctx, c.x, c.y, m * 0.07 * pulse, 0.9);
-    }
-
     // fingertip / cursor glow
+    ctx.globalCompositeOperation = "lighter";
     const glowR = brushR(CFG.fingerBrush) * 1.5;
     for (const p of pointers.values()) drawGlow(ctx, p.x, p.y, glowR, 0.9);
     if (hover && !pointers.size) drawGlow(ctx, hover.x, hover.y, glowR * 0.8, 0.45);
@@ -820,8 +798,6 @@
     toast("Getting the mirror ready…", 30000);
     const got = await loadVision();
     if (got.face) {
-      senseEl.hidden = false;
-      senseBreath.hidden = !breath.micOk;
       toast("Lean in, make an \"O\" with your mouth and blow", 6000);
     } else if (breath.micOk) {
       toast("Face tracking couldn't load. Blow toward your mic to frost the mirror.", 6000);

@@ -121,39 +121,6 @@ html, body {
 .controls[hidden] { display: none; }
 
 
-.sense {
-  position: fixed;
-  top: max(16px, env(safe-area-inset-top));
-  left: max(16px, env(safe-area-inset-left));
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  z-index: 5;
-  pointer-events: none;
-  font-size: 15px;
-}
-.sense[hidden] { display: none; }
-.sense span {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 3px 10px 3px 8px;
-  border-radius: 999px;
-  background: rgba(5, 10, 20, 0.45);
-  color: var(--muted);
-  width: max-content;
-}
-.sense span::before {
-  content: "";
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.25);
-  transition: background 0.15s, box-shadow 0.15s;
-}
-.sense span.on { color: var(--text); }
-.sense span.on::before { background: var(--accent); box-shadow: 0 0 8px var(--accent), 0 0 2px #fff; }
-
 .toast {
   position: fixed;
   left: 50%;

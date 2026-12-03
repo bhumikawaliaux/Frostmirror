@@ -1,6 +1,6 @@
 # Frost Mirror
 
-A webcam mirror you breathe on. Lean in close and blow: a bright puff blooms at your mouth and frost spreads across the glass, like breath on a cold mirror. Then wipe it away with your hand in the air, or draw in it with your mouse or finger.
+A webcam mirror you breathe on. Lean in close and blow: frost spreads out from your mouth across the glass, like breath on a cold mirror. Then wipe it away with your hand in the air, or draw in it with your mouse or finger.
 
 ## Run it
 
@@ -17,7 +17,7 @@ Any static host (GitHub Pages, Netlify, Vercel) works too: there is no build ste
 
 1. Click **Step up to the mirror** and allow the camera and microphone.
 2. Wait a moment while the face and hand trackers load.
-3. **Lean in, make an "O" and blow.** Frost blooms out from your mouth for as long as you hold it. The little **Face / Mouth / Breath** lights at the top left show what the mirror is sensing. Add `#debug` to the address to see the numbers.
+3. **Lean in, make an "O" and blow.** Frost blooms out from your mouth for as long as you hold it.
 4. **Wipe** it with an open palm in the air, draw with one finger, or drag with your mouse.
 
 - **☀ Melt** (or `M`): clears all the frost.
@@ -38,6 +38,6 @@ All in `frost.js`, on one 2D canvas:
    - **Sound**: the raw mic (no noise suppression) listens for something louder than the room and noisy rather than tonal (high spectral flatness). It counts while your face has been seen in the last moment, or on its own if face tracking can't load.
    - Brief tracking drop-outs (blinking, leaning in very close) are forgiven, and the frost keeps growing from your last mouth position.
 5. MediaPipe Hand Landmarker runs on alternate frames for wiping. Wiping pauses while you're blowing so a hand near your mouth doesn't erase the frost as it forms.
-6. Sparkles along the wiped lines and the spreading frost, the glowing breath puff, falling snow and a fingertip glow go on top.
+6. Sparkles along the wiped lines and the spreading frost, falling snow and a fingertip glow go on top.
 
 Nothing is uploaded. The camera stays on your device.
