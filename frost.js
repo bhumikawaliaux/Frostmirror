@@ -32,6 +32,7 @@
   const ctx = canvas.getContext("2d");
   const $ = (id) => document.getElementById(id);
   const intro = $("intro"), title = $("title"), controls = $("controls"), toastEl = $("toast");
+  const fileInput = $("file");
   const handBtn = $("hand"), refrostBtn = $("refrost"), snapBtn = $("snap"), regrowInput = $("regrow");
 
   const video = document.createElement("video");
@@ -56,6 +57,7 @@
   let mw = 0, mh = 0, mask = null, hold = null, regrowNoise = null, maskImg = null;
   let maskActive = false;
   let hasCamera = false, started = false;
+  let media = null; // a picked photo or video, used when there is no camera
   let regrowLevel = Number(regrowInput.value);
   const sparkles = [];
   const snow = [];
@@ -79,7 +81,9 @@
 
   // cover-fit rect for the video inside the canvas
   function coverRect() {
-    const vw = video.videoWidth || 16, vh = video.videoHeight || 9;
+    const src = hasCamera ? video : media;
+    const vw = (src && (src.videoWidth || src.naturalWidth)) || 16;
+    const vh = (src && (src.videoHeight || src.naturalHeight)) || 9;
     const s = Math.max(W / vw, H / vh);
     const dw = vw * s, dh = vh * s;
     return { dx: (W - dw) / 2, dy: (H - dh) / 2, dw, dh };
@@ -500,6 +504,9 @@
       const r = coverRect();
       sctx.translate(W, 0); sctx.scale(-1, 1);
       sctx.drawImage(video, r.dx, r.dy, r.dw, r.dh);
+    } else if (media && (media.tagName === "IMG" ? media.complete : media.readyState >= 2)) {
+      const r = coverRect();
+      sctx.drawImage(media, r.dx, r.dy, r.dw, r.dh);
     } else {
       drawFallback(sctx, t);
     }
@@ -600,6 +607,39 @@
 
   // ---------- controls ----------
   $("start").addEventListener("click", begin);
+  function stopCamera() {
+    const st = video.srcObject;
+    if (st) st.getTracks().forEach((tr) => tr.stop());
+    video.srcObject = null;
+    hasCamera = false;
+    if (hands.on) { hands.on = false; hands.state = []; handBtn.setAttribute("aria-pressed", "false"); }
+  }
+  document.querySelectorAll('label[for="file"]').forEach((l) => {
+    l.tabIndex = 0;
+    l.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInput.click(); } });
+  });
+  fileInput.addEventListener("change", () => {
+    const f = fileInput.files && fileInput.files[0];
+    fileInput.value = "";
+    if (!f) return;
+    const url = URL.createObjectURL(f);
+    let el;
+    if (f.type.startsWith("video/")) {
+      el = document.createElement("video");
+      el.muted = true; el.loop = true; el.playsInline = true; el.setAttribute("playsinline", "");
+      el.src = url;
+      el.play().catch(() => {});
+    } else if (f.type.startsWith("image/")) {
+      el = new Image();
+      el.src = url;
+    } else { toast("Pick a photo or a video"); return; }
+    if (media && media.src) URL.revokeObjectURL(media.src);
+    stopCamera();
+    media = el;
+    refrost();
+    if (!started) { started = true; intro.classList.add("gone"); controls.hidden = false; }
+    toast("Now wipe the frost off it");
+  });
   handBtn.addEventListener("click", toggleHands);
   refrostBtn.addEventListener("click", () => { refrost(); toast("Fogged up again"); });
   regrowInput.addEventListener("input", () => { regrowLevel = Number(regrowInput.value); });

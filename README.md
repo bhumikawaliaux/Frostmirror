@@ -18,6 +18,7 @@ Any static host (GitHub Pages, Netlify, Vercel) works too: there is no build ste
 - **Drag / touch** the glass to wipe it clear.
 - **✋ Hand**: turns on hand tracking (MediaPipe, loaded on demand). Point one finger to wipe, or open your palm to wipe wide.
 - **❄ Refrost** (or `R`): fogs the whole mirror again.
+- **▣ Photo**: frost over a photo or video instead of the camera.
 - **◉ Snap**: saves a PNG of what's on screen.
 - **Regrow** slider: how fast the frost comes back (0 = never).
 
