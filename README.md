@@ -17,7 +17,7 @@ Any static host (GitHub Pages, Netlify, Vercel) works too: there is no build ste
 
 1. Click **Step up to the mirror** and allow the camera and microphone.
 2. Wait a moment while the face and hand trackers load.
-3. **Lean in and blow** ("haa" or "ooh"). Frost blooms out from your mouth for as long as you blow.
+3. **Lean in, make an "O" and blow.** Frost blooms out from your mouth for as long as you hold it. The little **Face / Mouth / Breath** lights at the top left show what the mirror is sensing. Add `#debug` to the address to see the numbers.
 4. **Wipe** it with an open palm in the air, draw with one finger, or drag with your mouse.
 
 - **☀ Melt** (or `M`): clears all the frost.
@@ -33,10 +33,10 @@ All in `frost.js`, on one 2D canvas:
 1. The mirrored camera frame is blurred (canvas `filter`, or a downscale/upscale chain on Safari) and washed with an icy haze.
 2. A frost texture (ferns, snowflakes, grain) is generated once per screen size and drawn on top.
 3. A low-resolution float mask records where the glass is clear. It starts fully clear; your breath frosts it outward from your mouth (with noise, so the edge is uneven), and wiping clears it again. The sharp camera frame is drawn through that mask.
-4. Breath needs both senses to agree:
-   - **Camera**: MediaPipe Face Landmarker finds your mouth and reads its blendshapes (`jawOpen`, `mouthFunnel`, `mouthPucker`) to tell whether it's shaped for blowing, and uses the face's width to tell whether you're close to the glass.
-   - **Sound**: the raw mic (no noise suppression) must hear something louder than the room and noisy rather than tonal (high spectral flatness), so talking or music mostly won't frost the glass.
-   - If you lean in so close the tracker loses your face, your last mouth position still counts. With no mic, a held "ooh" up close frosts it; if face tracking can't load, sound alone does.
+4. Breath is sensed two ways, and either one is enough (both together frost fastest):
+   - **Camera**: MediaPipe Face Landmarker finds your mouth and reads its blendshapes (`jawOpen`, `mouthFunnel`, `mouthPucker`) to tell whether it's shaped for blowing. Holding an "O" or "haa" for a fifth of a second frosts the glass, more strongly the closer you are.
+   - **Sound**: the raw mic (no noise suppression) listens for something louder than the room and noisy rather than tonal (high spectral flatness). It counts while your face has been seen in the last moment, or on its own if face tracking can't load.
+   - Brief tracking drop-outs (blinking, leaning in very close) are forgiven, and the frost keeps growing from your last mouth position.
 5. MediaPipe Hand Landmarker runs on alternate frames for wiping. Wiping pauses while you're blowing so a hand near your mouth doesn't erase the frost as it forms.
 6. Sparkles along the wiped lines and the spreading frost, the glowing breath puff, falling snow and a fingertip glow go on top.
 

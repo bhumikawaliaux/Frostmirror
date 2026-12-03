@@ -19,6 +19,8 @@
     maskDivisor: 3,        // mask resolution = CSS px / this
     fogRate: 3.2,          // how fast a breath frosts the glass it reaches (per second)
     fogSpread: 1.5,        // how fast the frosted patch widens while you blow
+    mouthThreshold: 0.3,   // how round/open the mouth must look to count as blowing (0..1)
+    mouthHold: 0.2,        // seconds the mouth shape must be held before frost starts
     fingerBrush: 0.05,     // fraction of min(viewport w, h)
     palmBrush: 0.11,
     maxSparkles: 700,
@@ -71,6 +73,8 @@
   const vision = { loading: false, face: null, hand: null, lastVideoTime: -1, tick: 0 };
   // mouth: canvas position; shape: how "blowing" the mouth looks (0..1); near: how close the face is (0..1)
   const face = { seen: -1e9, x: 0, y: 0, shape: 0, near: 0, visible: false, blowTime: 0 };
+  const senseEl = $("sense"), senseFace = $("sense-face"), senseMouth = $("sense-mouth"), senseBreath = $("sense-breath");
+  const debug = location.hash === "#debug";
   const sparkles = [];
   const snow = [];
   const pointers = new Map();     // pointerId -> {x, y, down}
@@ -329,7 +333,9 @@
     const level = breath.level;
     const maxR = 2.3; // in half-diagonals, so a breath from any corner still reaches the far one
     if (level > 0.02) {
-      breath.radius = Math.min(maxR, breath.radius + CFG.fogSpread * (0.35 + level) * dt);
+      breath.idle = 0;
+      // start with a visible patch right away, then widen
+      breath.radius = Math.min(maxR, Math.max(0.3, breath.radius + CFG.fogSpread * (0.35 + level) * dt));
       if (!interacted) { interacted = true; setTimeout(() => title.classList.add("faded"), 2500); }
       const c = fogCentre();
       const half = Math.hypot(W, H) / 2;
@@ -353,7 +359,9 @@
       spawnFogCrystals(c, R * half, level, dt);
     } else {
       // a fresh breath starts again from the middle
-      breath.radius = Math.max(0, breath.radius - dt * 0.8);
+      // keep the patch's size through short pauses between puffs
+      breath.idle = (breath.idle || 0) + dt;
+      if (breath.idle > 1.5) breath.radius = Math.max(0, breath.radius - dt * 0.8);
     }
   }
 
@@ -434,8 +442,8 @@
     // (drops quickly, rises slowly, and is capped so a long blow never becomes "background")
     const fk = rms < breath.floor ? 0.05 : 0.004;
     if (breath.mic < 0.05) breath.floor = Math.min(0.03, breath.floor * (1 - fk) + rms * fk);
-    const loud = (rms - Math.max(0.015, breath.floor * 2.5)) / 0.1;
-    const noisy = (flatness - 0.12) / 0.2;
+    const loud = (rms - Math.max(0.006, breath.floor * 1.8)) / 0.05;
+    const noisy = (flatness - 0.05) / 0.15;
     return clamp(Math.min(loud, noisy * 1.5), 0, 1);
   }
 
@@ -445,22 +453,26 @@
     const faceRecent = now - face.seen < 1200;
     let level = 0;
 
+    // camera: a round "O" or open "haa" mouth, held for a moment, frosts the glass by itself
+    // tolerate brief tracking drop-outs (blinks, leaning in very close)
+    const faceNow = now - face.seen < 900;
+    const mouth = faceNow && face.shape > CFG.mouthThreshold;
+    face.blowTime = mouth ? face.blowTime + dt : Math.max(0, face.blowTime - dt * 2);
+    const camLevel = face.blowTime > CFG.mouthHold
+      ? clamp(0.5 + (face.shape - CFG.mouthThreshold) + 0.25 * face.near, 0, 1)
+      : 0;
+    // sound: breath-like noise. Needs a face seen recently, unless face tracking isn't available.
+    const breathSound = breath.mic > 0.06;
+    const micLevel = breathSound && (faceRecent || !vision.face) ? clamp(0.3 + breath.mic, 0, 1) : 0;
+
     if (breath.auto > 0) {
       // no camera: frost the demo glass by itself once
       breath.auto -= dt;
       level = 0.8;
-    } else if (breath.micOk && vision.face) {
-      // sound + camera: breath-like noise while the mouth is open or puckered near the glass.
-      // When you lean in so close the tracker loses your face, the last mouth position still counts.
-      const mouthReady = face.visible ? face.shape > 0.18 && face.near > 0.1 : faceRecent && face.near > 0.45;
-      if (breath.mic > 0.12 && mouthReady) level = breath.mic * (0.55 + 0.45 * face.near);
-    } else if (breath.micOk) {
-      // face tracker unavailable: sound alone
-      if (breath.mic > 0.12) level = breath.mic;
-    } else if (vision.face) {
-      // no microphone: camera alone, a held blowing pucker up close
-      face.blowTime = face.visible && face.near > 0.35 && face.shape > 0.45 ? face.blowTime + dt : 0;
-      if (face.blowTime > 0.35) level = 0.5 + 0.4 * face.near;
+    } else if (camLevel && micLevel) {
+      level = clamp(camLevel + micLevel * 0.5, 0, 1); // both together: strongest
+    } else {
+      level = Math.max(camLevel, micLevel);
     }
     breath.level = level;
 
@@ -471,6 +483,18 @@
       breath.origin = o;
     } else if (level === 0) {
       breath.origin = null;
+    }
+
+    // little lights showing what the mirror can sense
+    if (senseEl && !senseEl.hidden) {
+      senseFace.classList.toggle("on", faceNow);
+      senseMouth.classList.toggle("on", mouth);
+      senseBreath.classList.toggle("on", breathSound);
+      if (debug) {
+        senseFace.textContent = `Face ${face.near.toFixed(2)}`;
+        senseMouth.textContent = `Mouth ${face.shape.toFixed(2)}`;
+        senseBreath.textContent = `Breath ${breath.mic.toFixed(2)}`;
+      }
     }
   }
 
@@ -796,7 +820,9 @@
     toast("Getting the mirror ready…", 30000);
     const got = await loadVision();
     if (got.face) {
-      toast(breath.micOk ? "Lean in close and blow on the mirror" : "No microphone, so lean in close and hold an \"ooh\" to frost the mirror", 6000);
+      senseEl.hidden = false;
+      senseBreath.hidden = !breath.micOk;
+      toast("Lean in, make an \"O\" with your mouth and blow", 6000);
     } else if (breath.micOk) {
       toast("Face tracking couldn't load. Blow toward your mic to frost the mirror.", 6000);
     } else {
